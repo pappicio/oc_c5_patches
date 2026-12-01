@@ -98,7 +98,29 @@ SERVICE
 
 chmod 755 "$SCRIPT_DIR/kscreen_view.py"
 
+# Optional virtual display for KlipperScreen without a physical screen.
+HEADLESS_CONF=/etc/systemd/system/KlipperScreen.service.d/headless.conf
+HEADLESS_ADDED=0
+if systemctl cat KlipperScreen.service >/dev/null 2>&1 && [ ! -f "$HEADLESS_CONF" ]; then
+    read -rp "Use KlipperScreen without a physical screen? [y/N]: " ANSWER
+    if [[ "$ANSWER" =~ ^[YySs]$ ]]; then
+        mkdir -p "$(dirname "$HEADLESS_CONF")"
+        cat > "$HEADLESS_CONF" <<CONF
+[Service]
+Environment=WLR_BACKENDS=headless,libinput
+Environment=WLR_HEADLESS_OUTPUTS=1
+Environment=WLR_RENDERER=pixman
+CONF
+        chmod 644 "$HEADLESS_CONF"
+        HEADLESS_ADDED=1
+    fi
+fi
+
 systemctl daemon-reload
+
+if [ "$HEADLESS_ADDED" -eq 1 ]; then
+    systemctl try-restart KlipperScreen.service
+fi
 
 LEGACY_SERVICES=(ks-watch.service kscreen-view.service)
 NEW_SERVICES=(oc-kscreen-view.service)
