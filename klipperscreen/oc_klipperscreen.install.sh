@@ -65,28 +65,12 @@ chown "$OWNER:$OWNER" "$SETTINGS"
 chmod 600 "$SETTINGS"
 echo "SOC IP address saved: $SOC_IP"
 
-for f in ks_watch.sh kscreen_view.py; do
+for f in kscreen_view.py; do
     [ -f "$SCRIPT_DIR/$f" ] || {
         echo "ERROR: Missing KlipperScreen support file: $SCRIPT_DIR/$f"
         exit 1
     }
 done
-
-cat > /etc/systemd/system/oc-ks-watch.service <<SERVICE
-[Unit]
-Description=OpenCreator KlipperScreen Host Watcher
-After=network.target
-
-[Service]
-Type=simple
-User=$OWNER
-ExecStart=/bin/bash $SCRIPT_DIR/ks_watch.sh
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-SERVICE
 
 cat > /etc/systemd/system/oc-kscreen-view.service <<SERVICE
 [Unit]
@@ -112,12 +96,12 @@ RestartSec=5
 WantedBy=multi-user.target
 SERVICE
 
-chmod 755 "$SCRIPT_DIR/ks_watch.sh" "$SCRIPT_DIR/kscreen_view.py"
+chmod 755 "$SCRIPT_DIR/kscreen_view.py"
 
 systemctl daemon-reload
 
 LEGACY_SERVICES=(ks-watch.service kscreen-view.service)
-NEW_SERVICES=(oc-ks-watch.service oc-kscreen-view.service)
+NEW_SERVICES=(oc-kscreen-view.service)
 BACKUP_SUFFIX=".before-oc-klipperscreen-$(date +%Y%m%d-%H%M%S)"
 
 # Preserve the legacy unit files before switching services.
@@ -156,6 +140,10 @@ if [ "$FAILED" -ne 0 ]; then
     systemctl enable --now "${LEGACY_SERVICES[@]}" || true
     exit 1
 fi
+
+# KlipperScreen host handling now lives in klipper-mode-monitor.
+systemctl disable --now oc-ks-watch.service 2>/dev/null || true
+rm -f /etc/systemd/system/oc-ks-watch.service
 
 # Remove legacy unit definitions only after both replacements are confirmed active.
 for service in "${LEGACY_SERVICES[@]}"; do
