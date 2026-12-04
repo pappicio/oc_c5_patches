@@ -17,4 +17,4 @@ systemctl daemon-reload
 systemctl reset-failed oc-ks-watch.service oc-kscreen-view.service 2>/dev/null || true
 
 echo "KlipperScreen group uninstalled."
-echo "Source files, settings.json and KlipperScreen.conf were preserved."
+echo "Source files, legacy settings.json (if present), and KlipperScreen.conf were preserved."

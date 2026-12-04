@@ -49,6 +49,12 @@ remove_exclude "$KLIPPER_DIR/.git/info/exclude" \
 remove_exclude "$MOONRAKER_DIR/.git/info/exclude" \
     "moonraker/components/oc_kalico_runtime_patch.py"
 
+# This exclusion belongs to the separate Notifier integration; preserve it while its module exists.
+if [ ! -f "$KLIPPER_DIR/klippy/extras/oc_notifier.py" ]; then
+    remove_exclude "$KLIPPER_DIR/.git/info/exclude" \
+        "klippy/extras/oc_notifier.py"
+fi
+
 # Remove only the new managed configuration sections.
 CONFIG_DIR="$CONFIG_DIR" UPDATER_BASE="$UPDATER_BASE" python3 - <<'PY'
 import os
@@ -114,6 +120,9 @@ import time
 
 path = os.environ["DROPIN"]
 base = os.environ["BASE"]
+if not os.path.isfile(path):
+    print(f"Drop-in already absent, skipping: {path}")
+    raise SystemExit(0)
 managed_paths = (
     f"{base}/patches/oc_c5_patches.restore_links.sh",
     "oc_c5_patches/patches/oc_c5_patches.restore_links.sh",

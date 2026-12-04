@@ -9,61 +9,37 @@ source "$SCRIPT_DIR/../common.sh"
     exit 1
 }
 
-SETTINGS="$BASE/settings.json"
-DEFAULT_IP="192.168.1.194"
+MODE_MONITOR_CONFIG="$CONFIG_DIR/config.json"
 
-if [ -f "$SETTINGS" ]; then
-    SAVED_IP=$(python3 -c '
-import json, sys, ipaddress
-try:
-    with open(sys.argv[1]) as f:
-        ip = json.load(f)["soc_ip"]
-    ipaddress.IPv4Address(ip)
-    print(ip)
-except Exception:
-    print("")
-' "$SETTINGS" 2>/dev/null || true)
-else
-    SAVED_IP=""
-fi
+[ -f "$MODE_MONITOR_CONFIG" ] || {
+    echo "ERROR: Mode Monitor configuration not found: $MODE_MONITOR_CONFIG"
+    exit 1
+}
 
-DEFAULT_IP="${SAVED_IP:-$DEFAULT_IP}"
+SOC_IP=$(python3 - "$MODE_MONITOR_CONFIG" <<'PYCFG'
+import json
+import re
+import sys
 
-while true; do
-    read -rp "Creator 5 SOC IP address [$DEFAULT_IP]: " SOC_IP
-    SOC_IP="${SOC_IP:-$DEFAULT_IP}"
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+if not isinstance(data, dict):
+    raise SystemExit("ERROR: Mode Monitor config must be a JSON object")
+value = data.get("creator_ip", "")
+if not isinstance(value, str):
+    raise SystemExit("ERROR: creator_ip must be a string")
+value = value.strip()
+labels = value.rstrip(".").split(".")
+if not value or len(value) > 253 or any(
+    not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+    for label in labels
+):
+    raise SystemExit("ERROR: creator_ip is missing or invalid in Mode Monitor config")
+print(value)
+PYCFG
+) || exit 1
 
-    if python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$SOC_IP" 2>/dev/null; then
-        break
-    fi
-
-    echo "Invalid IPv4 address. Please try again."
-done
-
-SOC_IP="$SOC_IP" SETTINGS="$SETTINGS" python3 - <<'PY'
-import json, os, tempfile
-
-path = os.environ["SETTINGS"]
-data = {"soc_ip": os.environ["SOC_IP"]}
-
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
-try:
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
-except Exception:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    raise
-PY
-
-chown "$OWNER:$OWNER" "$SETTINGS"
-chmod 600 "$SETTINGS"
-echo "SOC IP address saved: $SOC_IP"
+echo "Creator 5 SOC host loaded from Mode Monitor config: $SOC_IP"
 
 for f in kscreen_view.py; do
     [ -f "$SCRIPT_DIR/$f" ] || {

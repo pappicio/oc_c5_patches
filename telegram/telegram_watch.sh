@@ -1,7 +1,7 @@
 #!/bin/sh
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-SETTINGS="$SCRIPT_DIR/../settings.json"
+MODE_MONITOR_CONFIG="$HOME/printer_data/config/config.json"
 CONF="$HOME/printer_data/config/telegram.conf"
 LOG="/tmp/oc_telegram_watch.log"
 
@@ -32,14 +32,21 @@ while true; do
     B=$(irq)
 
     SOC_IP=$(python3 -c '
-import json, ipaddress, sys
-with open(sys.argv[1]) as f:
+import json, re, sys
+with open(sys.argv[1], encoding="utf-8") as f:
     data = json.load(f)
-ip = data["soc_ip"]
-ipaddress.IPv4Address(ip)
-print(ip)
-' "$SETTINGS" 2>/dev/null) || {
-        log "ERROR: settings.json is missing or SOC IP is invalid."
+if not isinstance(data, dict):
+    raise ValueError("config must be a JSON object")
+host = data.get("creator_ip", "")
+if not isinstance(host, str):
+    raise ValueError("creator_ip must be a string")
+host = host.strip()
+labels = host.rstrip(".").split(".")
+if not host or len(host) > 253 or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in labels):
+    raise ValueError("creator_ip is missing or invalid")
+print(host)
+' "$MODE_MONITOR_CONFIG" 2>/dev/null) || {
+        log "ERROR: Mode Monitor config is missing or creator_ip is invalid."
         sleep 5
         continue
     }

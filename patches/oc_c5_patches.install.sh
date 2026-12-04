@@ -147,8 +147,27 @@ path = os.environ["DROPIN"]
 base = os.environ["BASE"]
 new_line = f'/bin/bash "{base}/patches/oc_c5_patches.restore_links.sh"'
 
+def backup_name(path, label):
+    candidate = path + label + time.strftime("%Y%m%d-%H%M%S")
+    index = 1
+    while os.path.lexists(candidate):
+        candidate = path + label + time.strftime("%Y%m%d-%H%M%S") + f"-{index}"
+        index += 1
+    return candidate
+
+os.makedirs(os.path.dirname(path), exist_ok=True)
+
+# Preserve a dangling symlink instead of following it during file creation.
+if os.path.islink(path) and not os.path.exists(path):
+    backup = backup_name(path, ".broken-symlink.before-oc-c5-patches-")
+    os.replace(path, backup)
+    print(f"Preserved broken drop-in symlink: {backup}")
+
+if os.path.lexists(path) and not os.path.isfile(path):
+    raise SystemExit(f"ERROR: Drop-in path is not a regular file: {path}")
+
 lines = []
-if os.path.exists(path):
+if os.path.isfile(path):
     with open(path, encoding="utf-8") as f:
         lines = f.readlines()
 
@@ -170,8 +189,8 @@ if not updated:
         result.extend(["\n", "[Service]\n"])
     result.append("ExecStartPre=" + new_line + "\n")
 
-if os.path.exists(path):
-    backup = path + ".before-oc-c5-patches-" + time.strftime("%Y%m%d-%H%M%S")
+if os.path.isfile(path):
+    backup = backup_name(path, ".before-oc-c5-patches-")
     shutil.copy2(path, backup)
     print(f"Drop-in backup: {backup}")
 
@@ -179,6 +198,7 @@ with open(path, "w", encoding="utf-8") as f:
     f.writelines(result)
 
 print(f"Updated Klipper drop-in: {path}")
+
 PY
 
 chmod 755 "$PATCH_DIR/oc_c5_patches.restore_links.sh"
@@ -254,6 +274,19 @@ remove_legacy_exclude "$KLIPPER_DIR/.git/info/exclude" \
     "klippy/extras/afc_restore_patch.py"
 remove_legacy_exclude "$MOONRAKER_DIR/.git/info/exclude" \
     "moonraker/components/kalico_runtime_patch.py"
+
+# Keep the separately installed OpenCreator Notifier module out of Klipper Git status.
+NOTIFIER_MODULE="$KLIPPER_DIR/klippy/extras/oc_notifier.py"
+KLIPPER_EXCLUDE="$KLIPPER_DIR/.git/info/exclude"
+if [ -f "$NOTIFIER_MODULE" ]; then
+    if ! grep -qxF 'klippy/extras/oc_notifier.py' "$KLIPPER_EXCLUDE" 2>/dev/null; then
+        [ ! -f "$KLIPPER_EXCLUDE" ] || cp -a "$KLIPPER_EXCLUDE" "$KLIPPER_EXCLUDE.before-oc-notifier-$(date +%Y%m%d-%H%M%S)"
+        printf '%s\n' 'klippy/extras/oc_notifier.py' >> "$KLIPPER_EXCLUDE"
+        echo "Added local Klipper Git exclusion for oc_notifier.py"
+    fi
+else
+    echo "Notifier module not present; no Git exclusion added."
+fi
 
 systemctl daemon-reload
 
