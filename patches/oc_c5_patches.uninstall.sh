@@ -10,7 +10,6 @@ source "$SCRIPT_DIR/../common.sh"
 }
 
 UNIT="oc-c5-patch-links.service"
-UPDATER_BASE="$CONFIG_DIR/.opencreator-updater/base/printer.base.cfg"
 DROPIN="/etc/systemd/system/klipper.service.d/c5-patches.conf"
 
 systemctl disable --now "$UNIT" 2>/dev/null || true
@@ -55,61 +54,68 @@ if [ ! -f "$KLIPPER_DIR/klippy/extras/oc_notifier.py" ]; then
         "klippy/extras/oc_notifier.py"
 fi
 
-# Remove only the new managed configuration sections.
-CONFIG_DIR="$CONFIG_DIR" UPDATER_BASE="$UPDATER_BASE" python3 - <<'PY'
+# Remove only this plugin's configuration sections.
+CONFIG_DIR="$CONFIG_DIR" python3 - <<'PYCONFIG'
 import os
 import re
 import shutil
 import time
+from pathlib import Path
 
-files = [
-    (
-        os.path.join(os.environ["CONFIG_DIR"], "printer.base.cfg"),
-        {"oc_c5_pickup_patch", "oc_afc_restore_patch"},
-    ),
-    (
-        os.environ["UPDATER_BASE"],
-        {"oc_c5_pickup_patch", "oc_afc_restore_patch"},
-    ),
-    (
-        os.path.join(os.environ["CONFIG_DIR"], "moonraker.conf"),
-        {"oc_kalico_runtime_patch"},
-    ),
-]
+config = Path(os.environ["CONFIG_DIR"])
+targets = {
+    config / "my-printer.cfg": {
+        "oc_c5_pickup_patch",
+        "oc_afc_restore_patch",
+        "c5_pickup_patch",
+        "afc_restore_patch",
+    },
+    config / "printer.base.cfg": {
+        "oc_c5_pickup_patch",
+        "oc_afc_restore_patch",
+        "c5_pickup_patch",
+        "afc_restore_patch",
+    },
+    config / "moonraker.conf": {"oc_kalico_runtime_patch"},
+}
 
-for path, targets in files:
-    if not os.path.isfile(path):
-        print(f"Configuration not found, skipping: {path}")
+for path, names in targets.items():
+    if not path.is_file():
         continue
 
-    with open(path, encoding="utf-8") as f:
-        lines = f.readlines()
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    starts = [
+        i for i, line in enumerate(lines)
+        if re.match(r"^\s*\[[^\]]+\]\s*(?:[#;].*)?$", line)
+    ]
 
     remove = set()
-    current = None
-
-    for i, line in enumerate(lines):
-        match = re.match(r"^\s*\[([^\]]+)\]\s*(?:[#;].*)?$", line)
-        if match:
-            current = match.group(1).strip()
-            if current in targets:
-                remove.add(i)
-        elif current in targets:
-            remove.add(i)
+    for n, start in enumerate(starts):
+        match = re.match(r"^\s*\[([^\]]+)\]", lines[start])
+        if match and match.group(1).strip() in names:
+            end = starts[n + 1] if n + 1 < len(starts) else len(lines)
+            remove.update(range(start, end))
 
     if not remove:
-        print(f"No managed sections found: {path}")
         continue
 
-    backup = path + ".before-oc-c5-patches-" + time.strftime("%Y%m%d-%H%M%S")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = Path(str(path) + ".before-oc-c5-patches-" + stamp)
+    index = 1
+    while backup.exists():
+        backup = Path(str(path) + ".before-oc-c5-patches-" + stamp + f"-{index}")
+        index += 1
+
     shutil.copy2(path, backup)
-
-    with open(path, "w", encoding="utf-8") as f:
-        f.writelines(line for i, line in enumerate(lines) if i not in remove)
-
+    path.write_text(
+        "".join(line for i, line in enumerate(lines) if i not in remove),
+        encoding="utf-8",
+    )
+    print(f"Removed this plugin's sections from {path}")
     print(f"Backup: {backup}")
-    print(f"Removed managed sections from: {path}")
-PY
+
+print("The shared [include my-printer.cfg] entry was left untouched.")
+PYCONFIG
 
 # Remove only the ExecStartPre entry installed by this project.
 if [ -f "$DROPIN" ]; then

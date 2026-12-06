@@ -10,7 +10,6 @@ source "$SCRIPT_DIR/../common.sh"
 }
 
 PATCH_DIR="$BASE/patches"
-UPDATER_BASE="$CONFIG_DIR/.opencreator-updater/base/printer.base.cfg"
 DROPIN_DIR="/etc/systemd/system/klipper.service.d"
 DROPIN="$DROPIN_DIR/c5-patches.conf"
 UNIT="oc-c5-patch-links.service"
@@ -31,93 +30,206 @@ done
     exit 1
 }
 
-for f in "$CONFIG_DIR/printer.base.cfg" "$UPDATER_BASE" "$CONFIG_DIR/moonraker.conf"; do
+for f in "$CONFIG_DIR/printer.cfg" "$CONFIG_DIR/moonraker.conf"; do
     [ -f "$f" ] || {
         echo "ERROR: Required configuration file not found: $f"
         exit 1
     }
 done
 
-# Rename only the managed section headers.
-CONFIG_DIR="$CONFIG_DIR" UPDATER_BASE="$UPDATER_BASE" python3 - <<'PY'
+# Migrate only this plugin's Klipper sections to my-printer.cfg.
+CONFIG_DIR="$CONFIG_DIR" python3 - <<'PYCONFIG'
 import os
 import re
 import shutil
 import time
+from pathlib import Path
 
-files = [
-    (
-        os.path.join(os.environ["CONFIG_DIR"], "printer.base.cfg"),
-        {
-            "c5_pickup_patch": "oc_c5_pickup_patch",
-            "afc_restore_patch": "oc_afc_restore_patch",
-        },
-    ),
-    (
-        os.environ["UPDATER_BASE"],
-        {
-            "c5_pickup_patch": "oc_c5_pickup_patch",
-            "afc_restore_patch": "oc_afc_restore_patch",
-        },
-    ),
-    (
-        os.path.join(os.environ["CONFIG_DIR"], "moonraker.conf"),
-        {"kalico_runtime_patch": "oc_kalico_runtime_patch"},
-    ),
-]
+config = Path(os.environ["CONFIG_DIR"])
+base = config / "printer.base.cfg"
+my_cfg = config / "my-printer.cfg"
+printer_cfg = config / "printer.cfg"
+moonraker = config / "moonraker.conf"
 
-def section_names(lines):
-    result = []
-    for line in lines:
-        match = re.match(r"^\s*\[([^\]]+)\]\s*(?:[#;].*)?$", line)
-        if match:
-            result.append(match.group(1).strip())
-    return result
+mapping = {
+    "c5_pickup_patch": "oc_c5_pickup_patch",
+    "afc_restore_patch": "oc_afc_restore_patch",
+}
+moon_mapping = {"kalico_runtime_patch": "oc_kalico_runtime_patch"}
 
-for path, mapping in files:
-    with open(path, encoding="utf-8") as f:
-        lines = f.readlines()
+def read(path):
+    return path.read_text(encoding="utf-8").splitlines(keepends=True) if path.exists() else []
 
-    names = section_names(lines)
-    changed = False
+def split_sections(lines):
+    starts = [
+        i for i, line in enumerate(lines)
+        if re.match(r"^\s*\[[^\]]+\]\s*(?:[#;].*)?$", line)
+    ]
+    blocks = {}
+    for n, start in enumerate(starts):
+        end = starts[n + 1] if n + 1 < len(starts) else len(lines)
+        name = re.match(r"^\s*\[([^\]]+)\]", lines[start]).group(1).strip()
+        blocks.setdefault(name, []).append((start, end, lines[start:end]))
+    return starts, blocks
 
-    for old, new in mapping.items():
-        if old in names and new in names:
+def is_empty_block(block):
+    return all(
+        not line.strip() or line.lstrip().startswith(("#", ";"))
+        for line in block[1:]
+    )
+
+def backup(path):
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    candidate = Path(str(path) + ".before-oc-c5-patches-" + stamp)
+    index = 1
+    while candidate.exists():
+        candidate = Path(str(path) + ".before-oc-c5-patches-" + stamp + f"-{index}")
+        index += 1
+    shutil.copy2(path, candidate)
+    print(f"Backup: {candidate}")
+
+def write_if_changed(path, old_lines, new_lines):
+    if old_lines == new_lines:
+        return
+    if path.exists():
+        backup(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(new_lines), encoding="utf-8")
+    print(f"Updated: {path}")
+
+# Read and validate all files before writing anything.
+base_lines = read(base)
+my_lines = read(my_cfg)
+printer_lines = read(printer_cfg)
+moon_lines = read(moonraker)
+
+base_starts, base_blocks = split_sections(base_lines)
+my_starts, my_blocks = split_sections(my_lines)
+moon_starts, moon_blocks = split_sections(moon_lines)
+
+for old, new in mapping.items():
+    if len(base_blocks.get(old, [])) > 1 or len(my_blocks.get(new, [])) > 1:
+        raise SystemExit(f"ERROR: Duplicate [{old}] or [{new}] section found.")
+    if len(my_blocks.get(old, [])) > 1:
+        raise SystemExit(f"ERROR: Duplicate legacy [{old}] sections in {my_cfg}.")
+
+# Move legacy sections from printer.base.cfg, without touching unrelated sections.
+base_remove = set()
+my_replacements = {}
+
+for old, new in mapping.items():
+    legacy = base_blocks.get(old, [])
+    current = my_blocks.get(new, [])
+
+    if legacy and current:
+        if not is_empty_block(current[0][2]):
             raise SystemExit(
-                f"ERROR: Both [{old}] and [{new}] exist in {path}. "
-                "Resolve this conflict before continuing."
+                f"ERROR: Both legacy [{old}] in {base} and configured "
+                f"[{new}] in {my_cfg} exist. Resolve the conflict manually."
             )
+        block = legacy[0][2].copy()
+        block[0] = re.sub(
+            rf"^\\s*\\[{re.escape(old)}\\]",
+            f"[{new}]",
+            block[0],
+            count=1,
+        )
+        my_replacements[new] = block
+        base_remove.update(range(legacy[0][0], legacy[0][1]))
+        print(f"Migrating [{old}] to [{new}]")
+    elif legacy:
+        block = legacy[0][2].copy()
+        block[0] = re.sub(
+            rf"^\s*\[{re.escape(old)}\]",
+            f"[{new}]",
+            block[0],
+            count=1,
+        )
+        my_replacements[new] = block
+        base_remove.update(range(legacy[0][0], legacy[0][1]))
+        print(f"Migrating [{old}] to [{new}]")
+    elif not current:
+        my_replacements[new] = [f"[{new}]\n", "\n"]
+        print(f"Creating [{new}]")
 
-        if old in names:
-            for i, line in enumerate(lines):
-                if re.match(
-                    rf"^\s*\[{re.escape(old)}\]\s*(?:[#;].*)?$", line
-                ):
-                    lines[i] = re.sub(
-                        rf"^\s*\[{re.escape(old)}\]",
-                        f"[{new}]",
-                        line,
-                        count=1,
-                    )
-                    changed = True
-                    print(f"Renamed [{old}] to [{new}] in {path}")
-                    break
-        elif new not in names:
-            if lines and not lines[-1].endswith("\n"):
-                lines[-1] += "\n"
-            if lines and lines[-1].strip():
-                lines.append("\n")
-            lines.extend([f"[{new}]\n", "\n"])
-            changed = True
-            print(f"Added [{new}] to {path}")
+# Build my-printer.cfg, replacing only the plugin's own section blocks.
+result_my = []
+i = 0
+while i < len(my_lines):
+    match = re.match(r"^\s*\[([^\]]+)\]", my_lines[i])
+    if match and match.group(1).strip() in my_replacements:
+        name = match.group(1).strip()
+        _, end, _ = next(
+            item for item in my_blocks[name] if item[0] == i
+        )
+        result_my.extend(my_replacements.pop(name))
+        i = end
+    else:
+        result_my.append(my_lines[i])
+        i += 1
 
-    if changed:
-        backup = path + ".before-oc-c5-patches-" + time.strftime("%Y%m%d-%H%M%S")
-        shutil.copy2(path, backup)
-        with open(path, "w", encoding="utf-8") as f:
-            f.writelines(lines)
-        print(f"Backup: {backup}")
-PY
+for block in my_replacements.values():
+    if result_my and result_my[-1].strip():
+        result_my.append("\n")
+    result_my.extend(block)
+
+result_base = [line for i, line in enumerate(base_lines) if i not in base_remove]
+
+# Ensure the shared include appears exactly once, immediately before SAVE_CONFIG.
+include = "[include my-printer.cfg]"
+result_printer = [
+    line for line in printer_lines
+    if line.strip() != include
+]
+save_index = next(
+    (i for i, line in enumerate(result_printer) if "SAVE_CONFIG" in line),
+    None,
+)
+if save_index is None:
+    if result_printer and result_printer[-1].strip():
+        result_printer.append("\n")
+    result_printer.append(include + "\n")
+else:
+    result_printer.insert(save_index, include + "\n")
+
+# Preserve the existing Moonraker section migration behavior.
+result_moon = moon_lines[:]
+_, current_moon_blocks = split_sections(result_moon)
+
+for old, new in moon_mapping.items():
+    old_blocks = current_moon_blocks.get(old, [])
+    new_blocks = current_moon_blocks.get(new, [])
+
+    if len(old_blocks) > 1 or len(new_blocks) > 1:
+        raise SystemExit(f"ERROR: Duplicate [{old}] or [{new}] in {moonraker}.")
+    if old_blocks and new_blocks:
+        raise SystemExit(
+            f"ERROR: Both [{old}] and [{new}] exist in {moonraker}."
+        )
+    if old_blocks:
+        start, end, _ = old_blocks[0]
+        result_moon[start] = re.sub(
+            rf"^\s*\[{re.escape(old)}\]",
+            f"[{new}]",
+            result_moon[start],
+            count=1,
+        )
+        print(f"Renamed [{old}] to [{new}] in {moonr}")
+    elif not new_blocks:
+        if result_moon and result_moon[-1].strip():
+            result_moon.append("\n")
+        result_moon.extend([f"[{new}]\n", "\n"])
+        print(f"Creating [{new}] in {moonr}")
+
+# Write destinations first; remove migrated legacy sections only afterwards.
+write_if_changed(my_cfg, my_lines, result_my)
+write_if_changed(printer_cfg, printer_lines, result_printer)
+write_if_changed(moonraker, moon_lines, result_moon)
+if base.exists():
+    write_if_changed(base, base_lines, result_base)
+
+print("Plugin configuration migration completed.")
+PYCONFIG
 
 # Install a dedicated service without modifying the legacy service.
 cat > "/etc/systemd/system/$UNIT" <<SERVICE
